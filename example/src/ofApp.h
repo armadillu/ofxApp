@@ -42,7 +42,7 @@ public:
 	void	ofxAppContentIsReady(const string & contentID, const vector<ContentObject*> &s);
 
 	//if live Updates are enabled, you will periodically also get an updated list of content objects
-	void	ofxAppContentUpdate(const std::string & contentID, vector<ContentObject*>);
+	void	ofxAppContentUpdate(const std::string & contentID, const vector<ContentObject*> & objs) override;
 	void	ofxAppContentUpdateFailed(const std::string & contentID, const std::string & errorMsg);
 
 	void	screenSetupChanged(ofxScreenSetup::ScreenSetupArg &arg){}

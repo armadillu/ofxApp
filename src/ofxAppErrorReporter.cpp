@@ -11,10 +11,7 @@
 
 void ofxAppErrorReporter::setup(std::string host, int port, std::string email, bool shouldReportErrors,
 			std::string hostName, std::string hostIP, std::string binaryName, bool attachGitStatus){
-		
-	vector<std::string>emails;
-	emails.push_back(email);
-	setup(host, port, email, shouldReportErrors, hostName, hostIP, binaryName, attachGitStatus);
+	setup(host, port, vector<std::string>{email}, shouldReportErrors, hostName, hostIP, binaryName, attachGitStatus);
 }
 
 	

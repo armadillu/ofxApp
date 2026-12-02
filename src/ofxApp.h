@@ -25,6 +25,8 @@
 #include "ofxTimeMeasurements.h"
 #include "ofxDrawableStateMachine.h"
 #include "ofxAppErrorReporter.h"
+#include <chrono>
+#include <optional>
 
 //Check if the user created the required macro to include his custom sub-classes for Colors, Globals and Fonts.
 #ifndef OFX_APP_NAME
@@ -304,6 +306,10 @@ protected:
 	map<std::string, LiveUpdateState>		liveContentUpdates;
 
 private:
+
+	std::optional<std::chrono::steady_clock::time_point> startupStartedAt;
+	std::string startupStageName;
+	std::vector<ofxApp::StageTiming> startupTimings;
 
 	App(); //you cant make more than 1 ofxApp::get()
 	

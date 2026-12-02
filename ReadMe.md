@@ -371,6 +371,8 @@ Each Content Source must have a few fields defined:
 * `assetsLocation`: this is the path where the assets referenced in every object inside the JSON will be downloaded.
 * `shouldSkipObjectPolicyTests `: this bool allows skipping the policy tests (more on that later) to accept all the objects in the JSON regardless - usually you want this to be false.
 
+When `removeUnusedAssets` is enabled, set `removeUnusedAssetsIntervalDays` to a positive integer to run cleanup only after that many days have elapsed since the last successful cleanup. The first eligible launch runs cleanup and saves its timestamp in the source's JSON cache. Use `0` or omit the interval for cleanup on every eligible startup.
+
 Each source may also define `AssetDownloadPolicy`, `AssetUsagePolicy`, and `ObjectUsagePolicy` objects. Their fields override the corresponding global `Content` policy fields for that source only; omitted fields inherit the global values. See the `CH` source in the example settings. `shouldSkipObjectPolicyTests` still skips the object policy tests for that source when enabled. Asset catalog callbacks can further customize the asset policies passed to `AssetHolder::setup`.
 
 If you suddenly have another content source, just add it in that section with its own unique contentID. _ofxApp_ will ingest the content in that source during the startup phases (more on that later).
@@ -578,6 +580,8 @@ It's important to note that your `MuseumObject` is here "downcasted" to a `Parse
 #### 2.2.5.3 std::function<void (ofxApp::CatalogAssetsData & data)> defineObjectAssets;
 
 In this std::function, _ofxApp_ is asking you to define the assets that each object owns. An asset is any sort of file that you will need to load during the app's life - a JPG, an MP4, a text file, etc.
+
+Set `ParseFunctions::parallelAssetCataloging` to `true` for a callback that can catalog distinct objects concurrently in any order. The worker limit comes from `App/maxThreads` at startup and the content source's thread limit during live updates. Synchronize any shared writes, including writes to `userData`. The default processes objects one at a time.
 
 The `std::function` signature provides you with a CatalogAssetsData & structure, which looks like this:
 

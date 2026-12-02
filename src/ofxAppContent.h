@@ -16,6 +16,9 @@
 #include "ofxAppStructs.h"
 #include "ofxChecksum.h"
 
+#include <atomic>
+#include <chrono>
+
 class ofxAppContent : public ofThread{
 
 public:
@@ -35,6 +38,7 @@ public:
 		SETUP_TEXTURED_OBJECTS,
 		FILTER_REJECTED_TEXTURED_OBJECTS,
 		JSON_CONTENT_READY,
+		ASSET_CATALOG_FAILED,
 	};
 
 	~ofxAppContent();
@@ -75,6 +79,7 @@ public:
 	void fetchContent(); //start the process here
 
 	void setShouldRemoveExpiredAssets(bool);
+	void setExpiredAssetCleanupIntervalDays(int days);
 
 	void setJsonDownloadURL(const std::string& jsonURL, bool itsOfflineJson);
 	std::string getJsonDownloadURL(){ return jsonURL;};
@@ -113,6 +118,7 @@ public:
 	std::string getFreshJsonSha1(){return newJsonChecksum;}
 	std::string getoldJsonChecksum(){return oldJsonChecksum;}
 	float getRunDuration(){return totalDuration;};
+	const std::vector<ofxApp::StageTiming>& getRunStageTimings() const { return runStageTimings; }
 
 	// EVENTS //////////////////////////////////////////////////////////////////////////////////////
 
@@ -121,10 +127,15 @@ public:
 protected:
 
 	void threadedFunction();
+	void catalogAssets();
 
 	void setState(ContentState s);
+	void recordStageTiming(const std::string &name, std::chrono::steady_clock::time_point endTime);
 
-	void removeExpiredAssets();
+	bool removeExpiredAssets();
+	bool isExpiredAssetCleanupDue();
+	void recordExpiredAssetCleanup();
+	of::filesystem::path expiredAssetCleanupMarkerPath() const;
 
 	ContentState state = ContentState::IDLE;
 	float timeInState = 0;
@@ -138,6 +149,7 @@ protected:
 
 	vector<ContentObject*> parsedObjects;
 	AssetChecker assetChecker;
+	ofEventListener assetCheckFinishedListener = assetChecker.eventFinishedCheckingAllAssets.newListener(this, &ofxAppContent::assetCheckFinished);
 	ofxDownloadCentral dlc;
 
 	std::string jsonURL;
@@ -154,15 +166,20 @@ protected:
 	std::string assetsLocationPath;
 	std::string ID;
 	int numIgnoredObjects = 0; //total # of obj that are in json but are not used for one reason or another
+	std::atomic<size_t> numCatalogedObjects{0};
+	std::string assetCatalogError;
 	int numSetupTexuredObjects = 0;
 
 	std::string oldJsonChecksum; //
 	std::string newJsonChecksum;
 
-	float startTimestamp = 0;
+	std::chrono::steady_clock::time_point runStartedAt;
+	std::chrono::steady_clock::time_point stateStartedAt;
+	std::vector<ofxApp::StageTiming> runStageTimings;
 	float totalDuration = 0;
 	bool shouldSkipSha1Tests = false;
 	bool shouldRemoveExpiredAssets = true;
+	int expiredAssetCleanupIntervalDays = 0;
 	float assetErrorsScreenReportTimeSeconds = 0.0; //if there are asset download / policy errors, show on screen for how many seconds?
 };
 

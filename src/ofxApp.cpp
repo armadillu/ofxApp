@@ -65,6 +65,7 @@ void App::setup(	const map<std::string, ofxApp::ParseFunctions> & cfgs,
 				const map<int, std::string> & contentOrder,
 				ofxAppDelegate * delegate){
 
+	const auto setupStart = std::chrono::steady_clock::now();
 	ofLogNotice("ofxApp") << "setup()";
 
 	global_ofxApp = &get(); //share ofxApp intance globally for easier debugging
@@ -77,6 +78,7 @@ void App::setup(	const map<std::string, ofxApp::ParseFunctions> & cfgs,
 	pid.close();
 
 	if(!this->delegate){
+		startupStartedAt = setupStart;
 		contentParseFuncs = cfgs;
 		contentStorageOrder = contentOrder;
 		this->delegate = delegate;
@@ -380,13 +382,17 @@ void App::setupStateMachine(){
 
 	//FIXME: some color consitency here please? or at least uniformity
 	//this creates std::strings for each of the ENUM states
+	const auto phaseName = [this](Phase phase) {
+		auto name = delegate->ofxAppGetPhaseName(phase);
+		return name.empty() ? toString(phase) : name;
+	};
 	appState.setNameAndBarColorForState(State::SETUP_OFXAPP_INTERNALS, toString(State::SETUP_OFXAPP_INTERNALS), ofColor(0,0,255), ofColor(0,0,128));
-	appState.setNameAndBarColorForState(State::SETUP_DELEGATE_B4_CONTENT_LOAD, toString(Phase::WILL_LOAD_CONTENT), ofColor::magenta, ofColor::magenta * dark);
+	appState.setNameAndBarColorForState(State::SETUP_DELEGATE_B4_CONTENT_LOAD, phaseName(Phase::WILL_LOAD_CONTENT), ofColor::magenta, ofColor::magenta * dark);
 	appState.setNameAndBarColorForState(State::LOAD_STATIC_TEXTURES, toString(State::LOAD_STATIC_TEXTURES), ofColor::darkOrange, ofColor::darkOrange * dark);
 	appState.setNameAndBarColorForState(State::LOAD_JSON_CONTENT, toString(State::LOAD_JSON_CONTENT), ofColor::forestGreen, ofColor::forestGreen * dark);
 	appState.setNameAndBarColorForState(State::LOAD_JSON_CONTENT_FAILED, toString(State::LOAD_JSON_CONTENT_FAILED), ofColor::crimson, ofColor::crimson * dark);
-	appState.setNameAndBarColorForState(State::DELIVER_CONTENT_LOAD_RESULTS, toString(Phase::DID_DELIVER_CONTENT), ofColor::blueViolet, ofColor::blueViolet * dark);
-	appState.setNameAndBarColorForState(State::SETUP_DELEGATE_B4_RUNNING, toString(Phase::WILL_BEGIN_RUNNING), ofColor::mediumAquaMarine, ofColor::mediumAquaMarine * dark);
+	appState.setNameAndBarColorForState(State::DELIVER_CONTENT_LOAD_RESULTS, phaseName(Phase::DID_DELIVER_CONTENT), ofColor::blueViolet, ofColor::blueViolet * dark);
+	appState.setNameAndBarColorForState(State::SETUP_DELEGATE_B4_RUNNING, phaseName(Phase::WILL_BEGIN_RUNNING), ofColor::mediumAquaMarine, ofColor::mediumAquaMarine * dark);
 	appState.setNameAndBarColorForState(State::RUNNING, toString(State::RUNNING), ofColor::white, ofColor::grey);
 	appState.setNameAndBarColorForState(State::MAINTENANCE, toString(State::MAINTENANCE), ofColor::white, ofColor::grey);
 	appState.setNameAndBarColorForState(State::DEVELOPER_REQUESTED_ERROR_SCREEN, toString(State::DEVELOPER_REQUESTED_ERROR_SCREEN), ofColor::white, ofColor::grey);
@@ -1194,7 +1200,13 @@ void App::updateStateMachine(float dt){
 				}else{
 					
 					if(contentStorage[currentContentID]->isContentReady()){ //see if we are done
-						ofxApp::utils::logBanner("End Loading Content \"" + currentContentID + "\"! " + ofToString(contentStorage[currentContentID]->getNumParsedObjects()) + " objects. Total Duration: " + ofxApp::utils::secondsToHumanReadable(contentStorage[currentContentID]->getRunDuration(), 2) );
+						auto * contentSource = contentStorage[currentContentID];
+						ofxApp::utils::logBanner("End Loading Content \"" + currentContentID + "\"! " + ofToString(contentSource->getNumParsedObjects()) + " objects. Total Duration: " + ofToString(contentSource->getRunDuration(), 3) + " seconds");
+						if(startupStartedAt){
+							for(const auto &stage : contentSource->getRunStageTimings()){
+								startupTimings.push_back({currentContentID + " / " + stage.name, stage.seconds});
+							}
+						}
 						loadedContent.push_back(currentContentID);
 						if(timeSampleOfxApp) TS_STOP_NIF("ofxApp LoadContent " + currentContentID);
 
@@ -1327,8 +1339,26 @@ void App::updateStateMachine(float dt){
 
 void App::onSetState(ofxStateMachine<State>::StateChangedEventArgs& change){
 
-	ofLogNotice("ofxApp") 	<< "State Changed from \"" << appState.getNameForState(change.oldState)
-	<< "\" to \"" << appState.getNameForState(change.newState) << "\". Previous State Duration: " << ofxApp::utils::secondsToHumanReadable(change.timeInPrevState, 2);
+	auto nextName = appState.getNameForState(change.newState);
+	if(change.newState == State::LOAD_JSON_CONTENT || change.newState == State::LOAD_JSON_CONTENT_FAILED){
+		nextName += " (" + currentContentID + ")";
+	}
+	if(change.oldState == State::SETUP_OFXAPP_INTERNALS && change.newState == State::SETUP_OFXAPP_INTERNALS){
+		ofLogNotice("ofxApp") << "Initial state \"" << nextName << "\"";
+	}else{
+		auto previousName = appState.getNameForState(change.oldState);
+		double seconds = change.timeInPrevState;
+		if(startupStartedAt){
+			previousName = startupStageName;
+			if(change.oldState == State::SETUP_OFXAPP_INTERNALS){
+				seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - *startupStartedAt).count();
+			}
+			startupTimings.push_back({previousName, seconds});
+		}
+		ofLogNotice("ofxApp") << "State Changed from \"" << previousName << "\" to \"" << nextName
+			<< "\". Previous State Duration: " << ofToString(seconds, 3) << " seconds";
+	}
+	if(startupStartedAt) startupStageName = nextName;
 
 	appState.setProgressBarExtraInfo("");
 
@@ -1493,10 +1523,10 @@ void App::onSetState(ofxStateMachine<State>::StateChangedEventArgs& change){
 								if(checksumTypeStr == "sha1"){
 									checksumType = ofxChecksum::Type::SHA1;
 								}else{
-									if(checksumTypeStr == "xxHash3_64"){
+									if(checksumTypeStr == "xxhash3_64"){
 										checksumType = ofxChecksum::Type::XX_HASH3_64;
 									}else{
-										if(checksumTypeStr == "xxHash3_128"){
+										if(checksumTypeStr == "xxhash3_128"){
 											checksumType = ofxChecksum::Type::XX_HASH3_128;
 										}else{
 											ofxApp::utils::terminateApp("ofxApp", "Unrecognized checksum type in content ID \"Content/JsonSources/" + currentContentID + "\" (" + checksumTypeStr +")");
@@ -1571,6 +1601,8 @@ void App::onSetState(ofxStateMachine<State>::StateChangedEventArgs& change){
 																assetErrorsScreenReportTimeSeconds
 														  );
 						contentStorage[currentContentID]->setShouldRemoveExpiredAssets(shouldRemoveUnusedAssets);
+						const auto cleanupIntervalKey = "Content/JsonSources/" + currentContentID + "/removeUnusedAssetsIntervalDays";
+						contentStorage[currentContentID]->setExpiredAssetCleanupIntervalDays(settingExists(cleanupIntervalKey) ? getInt(cleanupIntervalKey) : 0);
 
 						contentStorage[currentContentID]->fetchContent(); //this starts the ofxAppContent process!
 
@@ -1620,7 +1652,17 @@ void App::onSetState(ofxStateMachine<State>::StateChangedEventArgs& change){
 				if(timeSampleOfxApp){
 					ts = TS_STOP_NIF("ofxApp Setup");
 				}
-				ofxApp::utils::logBanner(" ofxApp Setup Complete! " + ofToString(ofGetElapsedTimef(), 2) + "sec." );
+				if(startupStartedAt){
+					const auto startupSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - *startupStartedAt).count();
+					std::string summary = "ofxApp Setup Complete! " + ofToString(ofGetElapsedTimef(), 3) + " seconds\nStartup stage timings";
+					for(const auto &stage : startupTimings){
+						summary += "\n  " + stage.name + " took " + ofToString(stage.seconds, 3) + " seconds";
+					}
+					summary += "\n  ofxApp setup total " + ofToString(startupSeconds, 3) + " seconds";
+					ofxApp::utils::logBanner(summary);
+					startupTimings.clear();
+					startupStartedAt.reset();
+				}
 				if(gAnalytics && gAnalytics->isEnabled()){
 					gAnalytics->sendCustomTimeMeasurement("ofxApp", "Full Setup", ofGetElapsedTimef() * 1000.0f);
 				}

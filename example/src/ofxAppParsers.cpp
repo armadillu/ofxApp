@@ -71,6 +71,7 @@ ofxAppParsers::ofxAppParsers(){
 
 	// Define the assets that a single object contains /////////////////////////////////////////////////////////////
 
+	cwru.parallelAssetCataloging = true;
 	cwru.defineObjectAssets = [](ofxApp::CatalogAssetsData & data){
 
 		//cast from ContentObject to our native type
@@ -191,6 +192,7 @@ ofxAppParsers::ofxAppParsers(){
 
 	// Define the assets that a single object contains /////////////////////////////////////////////////////////////
 
+	ch.parallelAssetCataloging = true;
 	ch.defineObjectAssets = [](ofxApp::CatalogAssetsData & data){
 
 		CH_Object * cho = dynamic_cast<CH_Object*>(data.object); //cast from ContentObject to our native type

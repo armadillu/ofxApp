@@ -7,6 +7,7 @@
 //
 
 #include "ofxAppStaticTextures.h"
+#include <algorithm>
 #include <utility>
 #include "ofxApp.h"
 #include "ofxAppErrorReporter.h"
@@ -24,7 +25,6 @@ void ofxAppStaticTextures::ThreadedLoader::threadedFunction() {
 	pthread_setname_np("ofxAppStaticTextures");
 	#endif
 	data.tex->preloadPixelsFromFile(data.filePath);
-	preloaded = true;
 }
 
 
@@ -165,11 +165,13 @@ ofxAutoTexture* ofxAppStaticTextures::loadTexture(const PreLoadData& data){
 		}
 		return data.tex;
 	}else{
+		textures.erase(data.texName);
+		texNameOrder.erase(std::remove(texNameOrder.begin(), texNameOrder.end(), data.texName), texNameOrder.end());
 		delete data.tex;
-		std::string msg = "FAILED to load tex from \"" + data.filePath + "\"" ;
-		OFXAPP_REPORT("ofxAppStaticTexturesFailLoad", msg, 2);
+		const std::string msg = "Failed to load static texture \"" + data.texName + "\" from \"" + data.filePath + "\"";
 		ofLogError("ofxAppStaticTextures") << msg;
-		return NULL;
+		OFXAPP_REPORT("ofxAppStaticTexturesFailLoad", msg, 2);
+		return nullptr;
 	}
 }
 
@@ -223,9 +225,9 @@ void ofxAppStaticTextures::onUpdate(ofEventArgs & ){
 	
 	int numPreloading = 0;
 	int numPreloaded = 0;
-	for(auto & d : pendingToPreLoad){
-		if(d.tex->isPreloadingPixels()) numPreloading++;
-		if(d.loader->preloaded) numPreloaded++;
+	for(const auto & d : pendingToPreLoad){
+		if(d.loader->isThreadRunning()) numPreloading++;
+		else if(d.loader->threadStarted) numPreloaded++;
 	}
 
 	if(numPreloaded < pendingToPreLoad.size() && numPreloading < maxThreads){
@@ -245,17 +247,18 @@ void ofxAppStaticTextures::onUpdate(ofEventArgs & ){
 	}
 
 	if(numPreloaded > 0){
-		int numLoadedThisFrame = 0;
 		float t = ofGetElapsedTimef();
 		for(int i = pendingToPreLoad.size()-1; i >= 0; i--){
-			if(pendingToPreLoad[i].loader->preloaded){
+			const auto * loader = pendingToPreLoad[i].loader;
+			if(loader->threadStarted && !loader->isThreadRunning()){
 				PreLoadData currTex = std::move(pendingToPreLoad[i]);
 				pendingToPreLoad.erase(pendingToPreLoad.begin() + i);
-				loadTexture(currTex);
-				loaded.push_back(std::move(currTex));
+				if(loadTexture(currTex)){
+					loaded.push_back(std::move(currTex));
+				}
 				if(pendingToPreLoad.size() == 0){
 					ofLogNotice("ofxAppStaticTextures") << "#### DONE loading " << textures.size() << " Static Textures! Memory used: " << ofToString(memUsed,2) << "Mb ############################################";
-					ofLogNotice("ofxAppStaticTextures") << "Loading StaticTextures took " << ofxApp::utils::secondsToHumanReadable(ofGetElapsedTimef() - startLoadTime, 2);
+					ofLogNotice("ofxAppStaticTextures") << "Loading StaticTextures took " << ofToString(ofGetElapsedTimef() - startLoadTime, 3) << " seconds";
 					ofNotifyEvent(eventAllTexturesLoaded, this);
 					//TS_STOP_NIF("load Textures");
 				}
@@ -346,7 +349,7 @@ void ofxAppStaticTextures::drawAll(const ofRectangle & rect){
 		paddedFrame.width -= 2 * pad;
 		paddedFrame.height -= 2 * pad;
 
-		if(!tex->isPreloadingPixels() && tex->isAllocated() && tex->getWidth()){
+		if(tex->isAllocated() && tex->getWidth()){
 			ofRectangle texR = ofRectangle(0,0,tex->getWidth(), tex->getHeight());
 			texR.scaleTo(paddedFrame, OF_ASPECT_RATIO_KEEP, OF_ALIGN_HORZ_CENTER, OF_ALIGN_VERT_TOP);
 			tex->draw(texR);

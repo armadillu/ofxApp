@@ -114,7 +114,6 @@ protected:
 		public:
 		PreLoadData data;
 		bool threadStarted = false;
-		bool preloaded = false;
 		void threadedFunction();
 	};
 	

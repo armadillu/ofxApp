@@ -8,6 +8,7 @@
 
 #include "ofxAppUtils.h"
 #include "ofxApp.h"
+#include <algorithm>
 #include <regex>
 #include "ofxAppErrorReporter.h"
 #include "ofxThreadSafeLog.h"
@@ -253,11 +254,31 @@ namespace utils{
 	}
 	
 	string getAsciiHeader(const string & title, char headerChar, int numCharsB4, int totalLen){
-		string line = std::string(numCharsB4, headerChar);
-		line +=  " " + title + " ";
-		int missingChars = MAX(totalLen - numCharsB4 - 2 - title.size(), numCharsB4);
-		line += std::string(missingChars, headerChar);
-		return line;
+		constexpr char omission[] = "(...)";
+		constexpr std::size_t omissionWidth = sizeof(omission) - 1;
+		const auto borderWidth = static_cast<std::size_t>(std::max(numCharsB4, 0));
+		const auto titlePrefixAndSuffixWidth = 2 * borderWidth + 2;
+
+		std::string displayTitle = title;
+		auto titleWidth = ofUTF8Length(displayTitle);
+		if(titleWidth == 0 && !displayTitle.empty()){
+			displayTitle = ofUTF8Substring(title, 0, title.size());
+			titleWidth = ofUTF8Length(displayTitle);
+		}
+		const auto minimumWidth = titlePrefixAndSuffixWidth + std::min(titleWidth, omissionWidth + 2);
+		const auto width = std::max(static_cast<std::size_t>(std::max(totalLen, 0)), minimumWidth);
+		const auto maxTitleWidth = width - titlePrefixAndSuffixWidth;
+		if(titleWidth > maxTitleWidth){
+			const auto visibleChars = maxTitleWidth - omissionWidth;
+			const auto prefixWidth = visibleChars / 2;
+			const auto suffixWidth = visibleChars - prefixWidth;
+			displayTitle = ofUTF8Substring(displayTitle, 0, prefixWidth) + omission +
+				ofUTF8Substring(displayTitle, titleWidth - suffixWidth, suffixWidth);
+			titleWidth = maxTitleWidth;
+		}
+
+		return std::string(borderWidth, headerChar) + " " + displayTitle + " " +
+			std::string(width - borderWidth - titleWidth - 2, headerChar);
 	}
 
 

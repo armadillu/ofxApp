@@ -46,6 +46,11 @@ private:
 
 namespace ofxApp{
 
+	struct StageTiming{
+		std::string name;
+		double seconds;
+	};
+
 	struct CatalogAssetsData{ //data sent to the user for him/her to report object assets
 		ContentObject * object;
 		ofJson * userData;
@@ -61,6 +66,8 @@ namespace ofxApp{
 		std::function<void (ofxApp::CatalogAssetsData &)> defineObjectAssets = [](ofxApp::CatalogAssetsData &){;};
 		std::function<void (ContentObject*)> setupTexturedObject = [](ContentObject*){;};
 		ofJson userData;
+		// Enable when defineObjectAssets can run concurrently in any order. Synchronize shared writes, including to userData.
+		bool parallelAssetCataloging = false;
 	};
 
 	struct ErrorReportData{

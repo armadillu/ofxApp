@@ -11,6 +11,11 @@
 #include "ofxChecksum.h"
 #include "ofxAppErrorReporter.h"
 #include "ofxGoogleAnalytics.h"
+#include <algorithm>
+#include <fstream>
+#include <future>
+#include <system_error>
+#include <unordered_set>
 
 void ofxAppContent::setup(	const std::string &  ID,
 							const std::string &  jsonSrc,
@@ -52,7 +57,7 @@ void ofxAppContent::setup(	const std::string &  ID,
 	this->assetUsagePolicy = assetUsagePolicy;
 	this->objectUsagePolicy = objectUsagePolicy;
 	this->jsonDestinationDir = jsonDestinationDir_;
-	this->numThreads = numThreads_;
+	setNumThreads(numThreads_);
 	this->shouldSkipObjectTests = shouldSkipObjectTests;
 	this->assetsLocationPath = assetsLocationPath;
 	this->shouldSkipSha1Tests = skipChecksumTests;
@@ -99,6 +104,7 @@ void ofxAppContent::setup(	const std::string &  ID,
 
 
 ofxAppContent::~ofxAppContent(){
+	waitForThread(false);
 	ofLogNotice("ofxAppContent-" + ID) << "~ofxAppContent";
 }
 
@@ -125,14 +131,11 @@ void ofxAppContent::setJsonDownloadURL(const std::string& newJsonURL, bool itsOf
 
 
 void ofxAppContent::fetchContent(){
-	if(state == ContentState::IDLE ||
-	   state == ContentState::JSON_PARSE_FAILED ||
-	   state == ContentState::JSON_DOWNLOAD_FAILED ||
-	   state == ContentState::JSON_CONTENT_READY
-	   ){
+	if(isReadyToFetchContent()){
 		parsedObjects.clear(); //FIXME: here we are potentially leaking!
+		runStageTimings.clear();
+		runStartedAt = std::chrono::steady_clock::now();
 		setState(ContentState::DOWNLOADING_JSON);
-		startTimestamp = ofGetElapsedTimef();
 	}else{
 		ofLogError("ofxAppContent-" + ID) << "Can't fetch content now!";
 	}
@@ -155,7 +158,13 @@ void ofxAppContent::update(float dt){
 
 		case ContentState::CATALOG_ASSETS:
 			if(!isThreadRunning()){
-				if(shouldSkipSha1Tests){
+				if(!assetCatalogError.empty()){
+					for(auto object : parsedObjects) delete object;
+					parsedObjects.clear();
+					errorMessage = std::move(assetCatalogError);
+					ofLogError("ofxAppContent-" + ID) << errorMessage;
+					setState(ContentState::ASSET_CATALOG_FAILED);
+				}else if(shouldSkipSha1Tests){
 					setState(ContentState::SETUP_TEXTURED_OBJECTS);
 				}else{
 					setState(ContentState::CHECKING_ASSET_STATUS);
@@ -183,13 +192,12 @@ void ofxAppContent::update(float dt){
 			break;
 
 		case ContentState::SETUP_TEXTURED_OBJECTS:{
-			int maxObjectsToSetupInOneFrame = 50; //stagger across frames, to avoid hogging the app
-			int start = numSetupTexuredObjects;
-			int end = MIN(parsedObjects.size(), numSetupTexuredObjects + maxObjectsToSetupInOneFrame);
-			for(int i = start; i < end; i++){
-				//call the User Supplied Lambda to setup the user's TexturedObject
-				contentCfg.setupTexturedObject( parsedObjects[i] );
-				numSetupTexuredObjects++;
+			constexpr uint64_t setupBudgetMicros = 10000;
+			const auto deadline = ofGetElapsedTimeMicros() + setupBudgetMicros;
+			while(numSetupTexuredObjects < parsedObjects.size()){
+				contentCfg.setupTexturedObject(parsedObjects[numSetupTexuredObjects]);
+				++numSetupTexuredObjects;
+				if(ofGetElapsedTimeMicros() >= deadline) break;
 			}
 			if(numSetupTexuredObjects == parsedObjects.size()){
 				setState(ContentState::FILTER_REJECTED_TEXTURED_OBJECTS);
@@ -218,20 +226,18 @@ void ofxAppContent::threadedFunction(){
 
 	switch (state){
 		case ContentState::CATALOG_ASSETS:{
-			ofxApp::CatalogAssetsData d;
-			d.userData = &contentCfg.userData;
-			d.assetsLocation = assetsLocationPath;
-			d.assetUsagePolicy = assetUsagePolicy;
-			d.assetDownloadPolicy = assetDownloadPolicy;
-			for(auto co : parsedObjects){
-				d.object = co;
-				contentCfg.defineObjectAssets(d);
+			try{
+				catalogAssets();
+			}catch(const std::exception & error){
+				assetCatalogError = std::string("Asset cataloging failed: ") + error.what();
+			}catch(...){
+				assetCatalogError = "Asset cataloging failed with an unknown exception.";
 			}
 		}break;
 
 		case ContentState::REMOVING_EXPIRED_ASSETS:{
-			if(assetsLocationPath.size()){
-				removeExpiredAssets();
+			if(removeExpiredAssets() && expiredAssetCleanupIntervalDays > 0){
+				recordExpiredAssetCleanup();
 			}
 		}break;
 
@@ -244,54 +250,109 @@ void ofxAppContent::threadedFunction(){
 }
 
 
-void ofxAppContent::removeExpiredAssets(){
+void ofxAppContent::catalogAssets(){
+	const auto numObjects = parsedObjects.size();
+	if(numObjects == 0) return;
+	const auto workerCount = contentCfg.parallelAssetCataloging ? std::min(numObjects, static_cast<size_t>(numThreads)) : 1;
+	ofLogNotice("ofxAppContent-" + ID) << "Cataloging assets for " << numObjects << " objects with up to " << workerCount << " workers.";
+
+	std::atomic<size_t> nextObject{0};
+	auto catalogObjects = [&]{
+		ofxApp::CatalogAssetsData data{nullptr, &contentCfg.userData, assetsLocationPath, assetDownloadPolicy, assetUsagePolicy};
+		for(auto index = nextObject.fetch_add(1, std::memory_order_relaxed); index < numObjects;
+			index = nextObject.fetch_add(1, std::memory_order_relaxed)){
+			data.object = parsedObjects[index];
+			contentCfg.defineObjectAssets(data);
+			numCatalogedObjects.fetch_add(1, std::memory_order_relaxed);
+		}
+	};
+
+	std::vector<std::future<void>> workers;
+	workers.reserve(workerCount - 1);
+	try{
+		for(size_t i = 1; i < workerCount; ++i){
+			workers.push_back(std::async(std::launch::async, catalogObjects));
+		}
+	}catch(const std::system_error & error){
+		ofLogWarning("ofxAppContent-" + ID) << "Could not start all asset catalog workers: " << error.what();
+	}
+	catalogObjects();
+	for(auto & worker : workers) worker.get();
+}
+
+
+bool ofxAppContent::removeExpiredAssets(){
+	if(assetsLocationPath.empty() || !ofDirectory::doesDirectoryExist(assetsLocationPath)) return false;
 
 	//accumulate all assets that should be in the filesystem
 	//note all paths are turned to absolute
-	vector<string> allExpectedAssets;
+	std::unordered_set<string> allExpectedAssets;
 	for(auto co : parsedObjects){
 		auto assets = co->getAllAssetsInDB();
 		for(auto & ad : assets){
-			allExpectedAssets.push_back(ofToDataPath(ad.relativePath, true));
+			allExpectedAssets.insert(ofToDataPath(ad.relativePath, true));
 		}
 	}
 
-	if (ofDirectory::doesDirectoryExist(assetsLocationPath)){
-
-		//build a list of files that exist in
-		ofDirectory assetsDir;
-		vector<string> allFilesOnAssetFolder; //store all files existing on assets dir
-		vector<string> allEmptyDirs; //store all dirs with 0 files inside for deletion
-
-		assetsDir.listDir(assetsLocationPath);
-		for(int i = 0; i < assetsDir.numFiles(); i++){
-			if(assetsDir.getFile(i).isDirectory()){ //if each objectID has its assets in a dir
-				ofDirectory objDir;
-				objDir.listDir(assetsDir.getPath(i));
-				if(objDir.numFiles() == 0){
-					allEmptyDirs.push_back(ofToDataPath(assetsDir.getPath(i), true));
-				}else{
-					for(int j = 0; j < objDir.numFiles(); j++){
-						allFilesOnAssetFolder.push_back(ofToDataPath(objDir.getPath(j), true));
-					}
-				}
-			}else{ //all assets from all objects mixed in the assets dir
-				allFilesOnAssetFolder.push_back(ofToDataPath(assetsDir.getPath(i), true));
+	namespace fs = of::filesystem;
+	auto forEachVisibleEntry = [](const fs::path & directory, const auto & visit){
+		const auto scanPath = ofToDataPathFS(ofFilePath::getPathForDirectoryFS(directory));
+		std::error_code error;
+		const fs::directory_iterator entries(scanPath, error);
+		if(error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) return;
+		if(error) throw fs::filesystem_error("list asset directory", scanPath, error);
+		for(const auto & entry : entries){
+			auto name = entry.path().filename();
+			// ofDirectory uses the resolved basename for symlinks listed via an absolute path.
+			if(entry.path().is_absolute() && fs::is_symlink(entry.symlink_status())){
+				name = ofToDataPathFS(entry.path()).filename();
 			}
+			#ifndef TARGET_WIN32
+				if(!name.empty() && name.native().front() == '.') continue;
+			#endif
+			visit(entry, directory / name);
 		}
+	};
 
-		for(auto & dir : allEmptyDirs){
-			ofLogWarning("ofxAppContent-" + ID) << "removing empty directory at \"" << ofToDataPath(dir) << "\"";
-			ofDirectory::removeDirectory(dir, true, false);
+	vector<string> expiredFiles;
+	vector<string> emptyDirs;
+	auto checkFile = [&](const fs::path & path){
+		auto file = ofToDataPath(path, true);
+		if(allExpectedAssets.find(file) == allExpectedAssets.end()){
+			expiredFiles.push_back(std::move(file));
 		}
-		for(auto & file : allFilesOnAssetFolder){
-			auto it = std::find(allExpectedAssets.begin(), allExpectedAssets.end(), file);
-			if (it == allExpectedAssets.end()){ //this file on disk is not in the expected asset file list, delete!
-				ofLogWarning("ofxAppContent-" + ID) << "removing expired asset at \"" << ofToDataPath(file) << "\"";
-				ofFile::removeFile(file, false);
+	};
+
+	try{
+		forEachVisibleEntry(assetsLocationPath, [&](const fs::directory_entry & entry, const fs::path & path){
+			if(!fs::is_directory(entry.status())){
+				checkFile(path);
+				return;
 			}
-		}
+			bool hasVisibleEntries = false;
+			forEachVisibleEntry(path, [&](const fs::directory_entry &, const fs::path & child){
+				hasVisibleEntries = true;
+				checkFile(child);
+			});
+			if(!hasVisibleEntries){
+				emptyDirs.push_back(ofToDataPath(path, true));
+			}
+		});
+	}catch(const fs::filesystem_error & error){
+		ofLogWarning("ofxAppContent-" + ID) << "Unable to scan assets for expiration: " << error.what();
+		return false;
 	}
+
+	bool removedAll = true;
+	for(const auto & dir : emptyDirs){
+		ofLogWarning("ofxAppContent-" + ID) << "removing empty directory at \"" << ofToDataPath(dir) << "\"";
+		if(!ofDirectory::removeDirectory(dir, true, false)) removedAll = false;
+	}
+	for(const auto & file : expiredFiles){
+		ofLogWarning("ofxAppContent-" + ID) << "removing expired asset at \"" << ofToDataPath(file) << "\"";
+		if(!ofFile::removeFile(file, false)) removedAll = false;
+	}
+	return removedAll;
 }
 
 
@@ -300,9 +361,71 @@ void ofxAppContent::setShouldRemoveExpiredAssets(bool set){
 }
 
 
+void ofxAppContent::setExpiredAssetCleanupIntervalDays(int days){
+	expiredAssetCleanupIntervalDays = std::max(days, 0);
+}
+
+
+of::filesystem::path ofxAppContent::expiredAssetCleanupMarkerPath() const{
+	return ofToDataPathFS(jsonDestinationDir, true) / "knownGood" / (ID + ".asset-cleanup");
+}
+
+
+bool ofxAppContent::isExpiredAssetCleanupDue(){
+	if(!shouldRemoveExpiredAssets || assetsLocationPath.empty()) return false;
+	if(expiredAssetCleanupIntervalDays == 0) return true;
+
+	namespace fs = of::filesystem;
+	std::error_code error;
+	const auto lastCleanup = fs::last_write_time(expiredAssetCleanupMarkerPath(), error);
+	if(error){
+		if(error != std::errc::no_such_file_or_directory){
+			ofLogWarning("ofxAppContent-" + ID) << "Unable to read the last asset cleanup time: " << error.message();
+		}
+		return true;
+	}
+	using Days = std::chrono::duration<double, std::ratio<86400>>;
+	const auto ageDays = Days(fs::file_time_type::clock::now() - lastCleanup).count();
+	if(ageDays < 0 || ageDays >= expiredAssetCleanupIntervalDays) return true;
+
+	ofLogNotice("ofxAppContent-" + ID) << "Skipping expired asset removal. Next cleanup is due in "
+		<< ofToString(expiredAssetCleanupIntervalDays - ageDays, 2) << " days.";
+	return false;
+}
+
+
+void ofxAppContent::recordExpiredAssetCleanup(){
+	namespace fs = of::filesystem;
+	const auto path = expiredAssetCleanupMarkerPath();
+	std::error_code error;
+	fs::create_directories(path.parent_path(), error);
+	if(!error){
+		std::ofstream marker(path, std::ios::app);
+		marker.close();
+		if(marker) fs::last_write_time(path, fs::file_time_type::clock::now(), error);
+		else error = std::make_error_code(std::errc::io_error);
+	}
+	if(error){
+		ofLogWarning("ofxAppContent-" + ID) << "Unable to save the last asset cleanup time: " << error.message();
+	}
+}
+
+
+void ofxAppContent::recordStageTiming(const std::string &name, std::chrono::steady_clock::time_point endTime){
+	const auto seconds = std::chrono::duration<double>(endTime - stateStartedAt).count();
+	runStageTimings.push_back({name, seconds});
+	ofLogNotice("ofxAppContent-" + ID) << "Stage \"" << name << "\" took " << ofToString(seconds, 3) << " seconds";
+}
+
+
 void ofxAppContent::setState(ContentState s){
 
+	const auto now = std::chrono::steady_clock::now();
+	if(!isReadyToFetchContent()){
+		recordStageTiming(getNameForState(state), now);
+	}
 	state = s;
+	stateStartedAt = now;
 	timeInState = 0;
 
 	switch (s) {
@@ -323,6 +446,8 @@ void ofxAppContent::setState(ContentState s){
 			break;
 
 		case ContentState::CATALOG_ASSETS:
+			assetCatalogError.clear();
+			numCatalogedObjects.store(0, std::memory_order_relaxed);
 			startThread();
 			break;
 
@@ -333,9 +458,7 @@ void ofxAppContent::setState(ContentState s){
 				for (int i = 0; i < parsedObjects.size(); i++) {
 					assetObjs.push_back(dynamic_cast<AssetHolder*>(parsedObjects[i]));
 				}
-				ofAddListener(assetChecker.eventFinishedCheckingAllAssets, this, &ofxAppContent::assetCheckFinished);
-				//assetChecker.checkAssets(assetObjs, numThreads);
-				assetChecker.checkAssets(assetObjs, std::thread::hardware_concurrency());
+				assetChecker.checkAssets(assetObjs, numThreads);
 			} else {
 				ofLogWarning("ofxAppContent-" + ID) << "There are ZERO parsed objects!";
 				setState(ContentState::JSON_CONTENT_READY);
@@ -509,7 +632,9 @@ void ofxAppContent::setState(ContentState s){
 
 			//replace the old json with the fresh one
 			jsonFile.moveTo(oldJsonPath, false, true);
-			totalDuration = ofGetElapsedTimef() - startTimestamp;
+			const auto finishedAt = std::chrono::steady_clock::now();
+			recordStageTiming("SAVE_KNOWN_GOOD_JSON", finishedAt);
+			totalDuration = std::chrono::duration<float>(finishedAt - runStartedAt).count();
 			}break;
 
 		default: break;
@@ -538,6 +663,7 @@ std::string ofxAppContent::getStatus(){
 		case ContentState::CATALOG_ASSETS: break;
 		case ContentState::CHECKING_ASSET_STATUS: r = assetChecker.getDrawableState(); break;
 		case ContentState::JSON_PARSE_FAILED: r = errorMessage; break;
+		case ContentState::ASSET_CATALOG_FAILED: r = errorMessage; break;
 		case ContentState::DOWNLOADING_ASSETS: r = dlc.getDrawableInfo(true, false); break;
 		case ContentState::FILTER_OBJECTS_WITH_BAD_ASSETS: r = objectsWithBadAssets; break;
 		case ContentState::SETUP_TEXTURED_OBJECTS: break;
@@ -555,10 +681,14 @@ float ofxAppContent::getPercentDone(){
 		case ContentState::DOWNLOADING_JSON: p = jsonParser.getHttp().getCurrentDownloadProgress(); break;
 		case ContentState::CHECKING_JSON: p = -1.0; break;
 		case ContentState::PARSING_JSON: p = jsonParser.getTotalProgress(); break;
-		case ContentState::CATALOG_ASSETS: p = -1; break;
+		case ContentState::CATALOG_ASSETS:
+			p = parsedObjects.empty() ? 1.0f : numCatalogedObjects.load(std::memory_order_relaxed) / float(parsedObjects.size());
+			break;
 		case ContentState::CHECKING_ASSET_STATUS: p = assetChecker.getProgress(); break;
 		case ContentState::FILTER_OBJECTS_WITH_BAD_ASSETS: p = -1; break;
-		case ContentState::SETUP_TEXTURED_OBJECTS: p = numSetupTexuredObjects / float(parsedObjects.size()); break;
+		case ContentState::SETUP_TEXTURED_OBJECTS:
+			p = parsedObjects.empty() ? 1.0f : numSetupTexuredObjects / float(parsedObjects.size());
+			break;
 		case ContentState::DOWNLOADING_ASSETS:
 			p = 1.0 - float(dlc.getNumPendingDownloads()) / totalAssetsToDownload;
 			break;
@@ -569,16 +699,14 @@ float ofxAppContent::getPercentDone(){
 
 
 bool ofxAppContent::isReadyToFetchContent(){
-	return	state == ContentState::IDLE ||
-			state == ContentState::JSON_PARSE_FAILED ||
-			state == ContentState::JSON_DOWNLOAD_FAILED ||
-			state == ContentState::JSON_CONTENT_READY;
+	return state == ContentState::IDLE || state == ContentState::JSON_CONTENT_READY || foundError();
 }
 
 
 bool ofxAppContent::foundError(){
 	return	state == ContentState::JSON_DOWNLOAD_FAILED ||
-			state == ContentState::JSON_PARSE_FAILED;
+			state == ContentState::JSON_PARSE_FAILED ||
+			state == ContentState::ASSET_CATALOG_FAILED;
 };
 
 
@@ -639,7 +767,7 @@ std::string ofxAppContent::getAdaptativeJsonUrl(){
 
 void ofxAppContent::assetCheckFinished(){
 	ofLogNotice("ofxAppContent-" + ID) << "Asset Check Finished!";
-	if(shouldRemoveExpiredAssets){
+	if(isExpiredAssetCleanupDue()){
 		setState(ContentState::REMOVING_EXPIRED_ASSETS);
 	}else{
 		setState(ContentState::DOWNLOADING_ASSETS);
@@ -657,6 +785,7 @@ std::string ofxAppContent::getNameForState(ofxAppContent::ContentState state){
 		case ContentState::JSON_PARSE_FAILED: return "JSON_PARSE_FAILED";
 		case ContentState::PARSING_JSON: return "PARSING_JSON";
 		case ContentState::CATALOG_ASSETS: return "CATALOG_ASSETS";
+		case ContentState::ASSET_CATALOG_FAILED: return "ASSET_CATALOG_FAILED";
 		case ContentState::CHECKING_ASSET_STATUS: return "CHECKING_ASSET_STATUS";
 		case ContentState::REMOVING_EXPIRED_ASSETS: return "REMOVING_EXPIRED_ASSETS";
 		case ContentState::DOWNLOADING_ASSETS: return "DOWNLOADING_ASSETS";

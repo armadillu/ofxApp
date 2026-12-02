@@ -94,7 +94,7 @@ void ofApp::ofxAppContentIsReady(const string & contentID, const vector<ContentO
 }
 
 
-void ofApp::ofxAppContentUpdate(const std::string & contentID, vector<ContentObject*>objs){
+void ofApp::ofxAppContentUpdate(const std::string & contentID, const vector<ContentObject*> & objs){
 
 	ofLogNotice("ofApp") << "got a Live Content Update for \"" << contentID << "\" with " << objs.size() << " objects.";
 
