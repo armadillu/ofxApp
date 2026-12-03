@@ -92,6 +92,21 @@
 				"uiScale" : 1.0
 			}
 		},
+		"ofxSlug":{
+			"fonts":{
+				"fantasque" : "fonts/FantasqueSansMono-Regular.ttf",
+				"pacifico" : "fonts/Pacifico.ttf"
+			},
+			"styles":{
+				"MySlugStyle":{
+					"fontID" : "fantasque",
+					"fontSize" : 30.0,
+					"color" : "#ffff00",
+					"lineHeightMult" : 1.0,
+					"spacing" : 0.0
+				}
+			}
+		},
 		"ofxFontStash2":{ //ofxFontStash2 fonts
 			"fonts":{
 				"fantasque" : "fonts/FantasqueSansMono-Regular.ttf",
@@ -130,6 +145,7 @@
 		"broadcastServerAddress" : true,
 		"columnWidth" : 400,
 		"uiScale" : 1.0,
+		"useSlug" : false, //requires a USE_OFX_SLUG build with desktop OpenGL 3.3+
 		"useFontStash" : true,
 		"fontSize" : 15,
 		"fontFile" : "ofxAppAssets/fonts/UbuntuMono-B.ttf",
@@ -152,6 +168,7 @@
 		"frameRate" : 60,
 		"fontSize" : 13,
 		"fontFile" : "ofxAppAssets/fonts/UbuntuMono-R.ttf",
+		"useSlug" : false, //requires a USE_OFX_SLUG build with desktop OpenGL 3.3+
 		"useFontStash" : true,
 		"msPrecision" : 1,
 		"plotResolution" : 0.33,
@@ -178,6 +195,7 @@
 		"toConsole" : true,
 		"deleteOldLogs" : true,
 		"logExpirationInDays" : 24,
+		"useSlug" : false, //requires a USE_OFX_SLUG build with desktop OpenGL 3.3+
 		"useFontStash" : true,
 		"fontSize" : 14,
 		"uiScale": 1.0,

@@ -97,13 +97,7 @@ void App::setup(	const map<std::string, ofxApp::ParseFunctions> & cfgs,
 		}
 		printSettingsFile();
 		fonts().setup();
-		if(getBool("Logging/useFontStash")){ //set a nice font for the on screen logger if using fontstash
-			float uiScale = 1.0;
-			if(settingExists("Logging/fontSize")){
-				uiScale = getFloat("Logging/uiScale");
-			}
-			ofxSuperLog::getLogger()->setFont(&(fonts().getMonoBoldFont()), getInt("Logging/fontSize") * uiScale);
-		}
+		setupLogFonts();
 		loadModulesSettings();
 		if(timeSampleOfxApp) TS_START_NIF("ofxApp Setup");
 		setupTimeMeasurements();
@@ -526,6 +520,9 @@ void App::loadDynamicSettings() {
 	loadSettings();
 
 	fonts().reloadFontStash2Styles();
+#ifdef USE_OFX_SLUG
+	fonts().reloadSlugStyles();
+#endif
 	setupTextureLoader();
 	setupLogLevelModuleOverrides(true);
 	ofSetLogLevel(ofLogLevel(getInt("Logging/logLevel")));
@@ -623,6 +620,33 @@ void App::setupLogLevelModuleOverrides(bool dynamicLoad){
 }
 
 
+void App::setupLogFonts(){
+	const bool useSlug = settingExists("Logging/useSlug") && getBool("Logging/useSlug");
+	const bool useSlugForDebug = settingExists("Logging/ScreenLog/useSlug")
+		? getBool("Logging/ScreenLog/useSlug") : useSlug;
+	bool slugLogger = false;
+
+	const float size = settingExists("Logging/fontSize") ? getFloat("Logging/fontSize") : 16.0f;
+	const float scale = settingExists("Logging/uiScale") ? getFloat("Logging/uiScale") : 1.0f;
+#ifdef USE_OFX_SLUG
+	auto & slug = fonts().getSlug();
+	const auto & fontID = fonts().monoBoldID;
+	const bool slugFontLoaded = slug.isFontLoaded(fontID);
+	useSlugForScreenLog = useSlugForDebug && slugFontLoaded;
+	if(useSlug && slugFontLoaded) slugLogger = logger()->setFont(&slug, fontID, size * scale);
+	if((useSlug || useSlugForDebug) && !slugFontLoaded){
+		ofLogWarning("ofxApp") << "Slug logging requires the ofxSlug monoBold font and desktop OpenGL 3.3 or newer.";
+	}
+#else
+	if(useSlug || useSlugForDebug){
+		ofLogWarning("ofxApp") << "Slug logging requires building with ofxSlug and USE_OFX_SLUG.";
+	}
+#endif
+	if(!slugLogger && settingExists("Logging/useFontStash") && getBool("Logging/useFontStash")){
+		logger()->setFont(&fonts().getMonoBoldFont(), size * scale);
+	}
+}
+
 void App::setupLogging(){
 
 	ofLogNotice("ofxApp") << "setupLogging()";
@@ -666,24 +690,44 @@ void App::setupLogging(){
 }
 
 
+namespace {
+	template <typename Overlay>
+	void setupOverlayFont(App & app, Overlay & overlay, const std::string & section, int defaultFontSize){
+		const std::string slugKey = section + "/useSlug";
+		if(app.settingExists(slugKey) && app.getBool(slugKey)){
+#ifdef USE_OFX_SLUG
+			const auto & fontFile = app.getString(section + "/fontFile");
+			const int fontSize = app.getInt(section + "/fontSize", defaultFontSize);
+			overlay.drawUiWithSlug(fontFile, fontSize);
+			// Both overlays register their Slug font under the ID "mono".
+			if(overlay.getSlugFont().isFontLoaded("mono")) return;
+#else
+			ofLogWarning("ofxApp") << "Slug rendering for " << section << " requires building with ofxSlug and USE_OFX_SLUG.";
+#endif
+		}
+
+		if(!app.getBool(section + "/useFontStash")) return;
+		const auto & fontFile = app.getString(section + "/fontFile");
+		ofxApp::utils::assertFileExists(fontFile);
+		const int fontSize = app.getInt(section + "/fontSize", defaultFontSize);
+		if(!ofIsGLProgrammableRenderer()){
+			ofLogWarning("ofxApp") << "Using ofxFontStash for " << section << " as we are using GL2!";
+			overlay.drawUiWithFontStash(fontFile, fontSize);
+		}else{
+			ofLogWarning("ofxApp") << "Using ofxFontStash2 for " << section << " as we are using GL3+!";
+			overlay.drawUiWithFontStash2(fontFile, fontSize);
+		}
+	}
+}
+
+
 void App::setupRemoteUI(){
 
 	ofLogNotice("ofxApp") << "setupRemoteUI()";
 	RUI_SET_CONFIGS_DIR(configsDir);
 	RUI_GET_INSTANCE()->setUiColumnWidth(getInt("RemoteUI/columnWidth", 280));
 	RUI_GET_INSTANCE()->setBuiltInUiScale(getFloat("RemoteUI/uiScale", 1.0));
-	bool useFontStash = getBool("RemoteUI/useFontStash");
-	if(useFontStash){
-		std::string fontFile = getString("RemoteUI/fontFile");
-		ofxApp::utils::assertFileExists(fontFile);
-		if(!ofIsGLProgrammableRenderer()){
-			ofLogWarning("ofxApp") << "Using ofxFontStash2 for RemoteUI as we are using GL2!";
-			RUI_GET_INSTANCE()->drawUiWithFontStash(fontFile, getInt("RemoteUI/fontSize", 15));
-		}else{
-			ofLogWarning("ofxApp") << "Using ofxFontStash2 for RemoteUI as we are using GL3+!";
-			RUI_GET_INSTANCE()->drawUiWithFontStash2(fontFile, getInt("RemoteUI/fontSize", 15));
-		}
-	}
+	setupOverlayFont(*this, *RUI_GET_INSTANCE(), "RemoteUI", 15);
 	bool ruiSaveOnQuit = getBool("RemoteUI/saveSettingsOnExit");
 	RUI_GET_INSTANCE()->setSaveToXMLOnExit(ruiSaveOnQuit);
 
@@ -781,18 +825,7 @@ void App::setupTimeMeasurements(){
 	#ifndef TIME_MEASUREMENTS_DISABLED
 	TIME_SAMPLE_GET_INSTANCE()->setDeadThreadTimeDecay(getFloat("TimeMeasurements/threadTimeDecay"));
 	TIME_SAMPLE_GET_INSTANCE()->setUiScale(getFloat("TimeMeasurements/uiScale", 1.0));
-	bool useFontStash = getBool("TimeMeasurements/useFontStash");
-	if(useFontStash){
-		std::string fontFile = getString("TimeMeasurements/fontFile");
-		ofxApp::utils::assertFileExists(fontFile);
-		if( !ofIsGLProgrammableRenderer()){
-			ofLogWarning("ofxApp") << "Using ofxFontStash for TimeMeasurements as we are using GL2!";
-			TIME_SAMPLE_GET_INSTANCE()->drawUiWithFontStash(fontFile, getInt("TimeMeasurements/fontSize", 13));
-		}else{
-			ofLogWarning("ofxApp") << "Using ofxFontStash2 for TimeMeasurements as we are using GL3+!";
-			TIME_SAMPLE_GET_INSTANCE()->drawUiWithFontStash2(fontFile, getInt("TimeMeasurements/fontSize", 13));
-		}
-	}
+	setupOverlayFont(*this, *TIME_SAMPLE_GET_INSTANCE(), "TimeMeasurements", 13);
 	TIME_SAMPLE_GET_INSTANCE()->setMsPrecision(getInt("TimeMeasurements/msPrecision", 2));
 	TIME_SAMPLE_GET_INSTANCE()->setPlotResolution(getFloat("TimeMeasurements/plotResolution", 1.0));
 	TIME_SAMPLE_SET_REMOVE_EXPIRED_THREADS(getBool("TimeMeasurements/removeExpiredThreads", true));
@@ -881,6 +914,11 @@ void App::exit(ofEventArgs &){
 	
 	ofLogWarning("ofxApp") << "ofxApp ran for " << ofxApp::utils::secondsToHumanReadable(ofGetElapsedTimef(), 2);
 	ofLogWarning("ofxApp") << "GoodBye!";
+
+#ifdef USE_OFX_SLUG
+	logger()->setFont(nullptr, fonts().monoBoldID);
+	fonts().getSlug().clear();
+#endif
 }
 
 //////////////////// LOADING SCREEN /////////////////////////////////////////////////////////////////
@@ -1843,6 +1881,33 @@ ofRectangle App::getRenderRect() {
 
 ofRectangle App::drawMsgInBox(const std::string& msg, int x, int y, int fontSize, ofColor fontColor, ofColor bgColor, float edgeGrow) {
 
+#ifdef USE_OFX_SLUG
+	if(useSlugForScreenLog){
+		if(msg.empty() || fontSize <= 0 || ofGetWidth() <= 0) return ofRectangle();
+		auto & slug = fonts().getSlug();
+		const ofxSlug::Style style(fonts().monoBoldID, fontSize, fontColor);
+		const auto layout = slug.layoutLines(slug.parseText(msg, style), ofGetWidth());
+		float width = 0, height = 0;
+		for(const auto & line : layout.lines){
+			width = std::max(width, line.width);
+			height += line.height;
+		}
+		if(layout.lines.empty()) return ofRectangle();
+
+		// Slug positions the first line by its baseline.
+		const ofRectangle bbox(x - edgeGrow, y - layout.lines.front().maxSize - edgeGrow,
+							   width + 2 * edgeGrow, height + 2 * edgeGrow);
+		ofPushStyle();
+		ofFill();
+		ofEnableAlphaBlending();
+		ofSetColor(bgColor);
+		ofDrawRectangle(bbox);
+		slug.drawLines(layout, x, y);
+		ofPopStyle();
+		return bbox;
+	}
+#endif
+
 	ofRectangle bbox;
 	if(!ofIsGLProgrammableRenderer()){ //use ofxFontStash
 		if (msg.size() == 0) return ofRectangle();
@@ -1855,7 +1920,7 @@ ofRectangle App::drawMsgInBox(const std::string& msg, int x, int y, int fontSize
 		font.drawMultiLine(msg, fontSize, x, y);
 	}else{ //use ofxFontStash2
 		ofxFontStash2::Style style = ofxFontStash2::Style(fonts().monoBoldID, fontSize, fontColor);
-		auto bbox = fonts().getFontStash2().getTextBoundsNVG(msg, style, x, y, ofGetWidth(), OF_ALIGN_HORZ_LEFT );
+		bbox = fonts().getFontStash2().getTextBoundsNVG(msg, style, x, y, ofGetWidth(), OF_ALIGN_HORZ_LEFT );
 		ofSetColor(bgColor);
 		bbox.x -= edgeGrow; bbox.y -= edgeGrow; bbox.width += 2 * edgeGrow; bbox.height += 2 * edgeGrow;
 		ofDrawRectangle(bbox);

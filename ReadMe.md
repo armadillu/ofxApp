@@ -761,7 +761,7 @@ So far we have only focused on the JSON content aspect of _ofxApp_, but it loads
 * Setup ofxRemoteUI - for parameter tweaking
 * Setup CMS Error Reports (ofxSensu)
 * Setup Google Analytics (ofxGoogleAnalytics)
-* Load fonts requested in settings file (ofxFontStash, ofxFontStash2)
+* Load fonts requested in settings file (ofxFontStash, ofxFontStash2, and ofxSlug when enabled)
 * Setup a CPU and GPU Profiler (ofxTimeMeasurements)
 * Setup TextureLoader (for dynamic texture loading)
 * Setup TUIO (for multitouch input)
@@ -954,7 +954,7 @@ _ofxApp_ will handle the font loading for you; you only need to define which fon
 },
 ```
 
-There's a `Fonts` section, and inside there's one section for `ofxFontStash` and another one for `ofxFontStash2`.
+The `Fonts` section accepts `ofxFontStash`, `ofxFontStash2`, and `ofxSlug` entries.
 
 For `ofxFontStash`, each font gets its own section, using the section name as the `FontID`. In the example above, the `fontID` is "pacifico", `fontFile` tells _ofxApp_ where to load the font from (with a relative file path), and then other ofxFontStash parameters follow. To add more fonts, just add more sections.
 
@@ -994,6 +994,40 @@ myFontStash2.draw("My Text Test", myStyle, x, y);
 ```
 
 To learn how to render text and paragraphs, you are better off looking at the examples of [ofxFontStash](http://github.com/armadillu/ofxFontStash) and [ofxFontStash2](http://github.com/armadillu/ofxFontStash2) for more details.
+
+#### ofxSlug
+
+Add [ofxSlug](https://github.com/armadillu/ofxSlug) to the project, build with C++20 or newer, and define `USE_OFX_SLUG` for the whole project, including ofxApp, ofxSuperLog, ofxRemoteUI, and ofxTimeMeasurements. Use the desktop programmable renderer with OpenGL 3.3 or newer. In the ofxApp examples, select `NANOVG_GL3_IMPLEMENTATION` to create the programmable window.
+
+In `ofxAppSettings.json`, add an `ofxSlug` section under `Fonts`.
+
+```json
+"ofxSlug": {
+    "fonts": {
+        "fantasque": "fonts/FantasqueSansMono-Regular.ttf"
+    },
+    "styles": {
+        "body": {
+            "fontID": "fantasque",
+            "fontSize": 24,
+            "color": "#ffff00",
+            "lineHeightMult": 1.2,
+            "spacing": 0.5
+        }
+    }
+}
+```
+
+Font paths are relative to the data folder. A font entry can also be an object with `fontFile` and optional `glyphs` or `glyphRanges`. Use a UTF-8 string for `glyphs` and inclusive pairs of decimal Unicode code points for `glyphRanges`. The ranges `[[32, 126], [8192, 8303]]` load basic printable ASCII and General Punctuation. ofxSlug loads U+0020 through U+00FF by default. The bundled IDs `mono`, `monoBold`, `regular`, and `bold` are available in styles. Only `fontID` and `fontSize` are required for a style. Color accepts `#RRGGBB` or `#RRGGBBAA`. You can reload styles with ofxApp's existing settings reload.
+
+```cpp
+auto & slug = G_SLUG(); // or ofxApp::get().fonts().getSlug()
+slug.draw("My text", slug.getStyle("body"), x, baselineY);
+```
+
+Set `Logging/useSlug` to `true` for the ofxSuperLog panel and ofxApp's on-screen debug messages. Both use `monoBold`. The panel uses `Logging/fontSize` and `Logging/uiScale`. To select the debug renderer independently, set `Logging/ScreenLog/useSlug`. Its size is controlled by `Logging/ScreenLog/fontSize`.
+
+Set `RemoteUI/useSlug` to `true` for the built-in RemoteUI overlay and its on-screen notifications. Set `TimeMeasurements/useSlug` to `true` for the timing overlay. Each overlay uses its section's `fontFile`, `fontSize`, and `uiScale`. Use a monospaced font to keep columns aligned. Both options default to `false`. If Slug is unavailable, the overlay follows its existing `useFontStash` setting.
 
 
 ---

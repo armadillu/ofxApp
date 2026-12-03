@@ -42,6 +42,9 @@
 #define G_FS2()											ofxApp::get().fonts().getFontStash2()
 #define G_FSTYLE(S)										ofxApp::get().fonts().getFontStyle(S)
 
+#ifdef USE_OFX_SLUG
+#define G_SLUG()										ofxApp::get().fonts().getSlug()
+#endif
 
 #define OFXAPP_REPORT(alertID,msg,severity)						ofxApp::get().reportError(alertID,msg,severity)
 #define OFXAPP_REPORT_FILE(alertID,msg,severity,fileToSend)	ofxApp::get().reportErrorWithFile(alertID,msg,severity,fileToSend)

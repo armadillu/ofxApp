@@ -9,6 +9,7 @@
 #include "ofxJsonSettings.h"
 #include "ofxAppUtils.h"
 #include "ofxFontStashParser.h"
+#include <cmath>
 
 void ofxAppFonts::setup(){
 
@@ -17,7 +18,9 @@ void ofxAppFonts::setup(){
 	loadOfxAppFont(getMonoBoldFontPath(), monospacedBold);
 
 	//Setup ofxFontStash2 & add default fonts
-	fonts2.pixelDensity = ofxJsonSettings::get().getFloat("Fonts/ofxFontStash2/pixelDensity");
+	if(ofxJsonSettings::exists("Fonts/ofxFontStash2/pixelDensity")){
+		fonts2.pixelDensity = ofxJsonSettings::getFloat("Fonts/ofxFontStash2/pixelDensity");
+	}
 	fonts2.setup();
 	fonts2.addFont(monoID, getMonoFontPath());
 	fonts2.addFont(monoBoldID, getMonoBoldFontPath());
@@ -28,7 +31,114 @@ void ofxAppFonts::setup(){
 	loadFontStashFonts();
 	loadFontStash2Fonts();
 	loadFontStash2Styles();
+
+#ifdef USE_OFX_SLUG
+	GLint major = 0, minor = 0;
+	if(ofIsGLProgrammableRenderer()){
+		glGetIntegerv(GL_MAJOR_VERSION, &major);
+		glGetIntegerv(GL_MINOR_VERSION, &minor);
+	}
+	if(major > 3 || (major == 3 && minor >= 3)){
+		slug.setup();
+		loadSlugFonts();
+		reloadSlugStyles();
+	}else if(ofxJsonSettings::exists("Fonts/ofxSlug")){
+		ofLogWarning("ofxAppFonts") << "ofxSlug requires desktop OpenGL 3.3 or newer.";
+	}
+#endif
 }
+
+#ifdef USE_OFX_SLUG
+namespace {
+bool appendSlugGlyphRanges(const ofJson & ranges, std::string & glyphs){
+	if(!ranges.is_array()) return false;
+	for(const auto & range : ranges){
+		if(!range.is_array() || range.size() != 2 ||
+		   !range[0].is_number_integer() || !range[1].is_number_integer()) return false;
+
+		const auto first = range[0].get<int64_t>();
+		const auto last = range[1].get<int64_t>();
+		if(first < 0 || last < first || last > 0x10FFFF ||
+		   (first <= 0xDFFF && last >= 0xD800)) return false;
+		for(auto codepoint = first; codepoint <= last; ++codepoint){
+			ofUTF8Append(glyphs, static_cast<uint32_t>(codepoint));
+		}
+	}
+	return true;
+}
+}
+
+void ofxAppFonts::loadSlugFonts(){
+	slug.addFont(monoID, getMonoFontPath());
+	slug.addFont(monoBoldID, getMonoBoldFontPath());
+	slug.addFont(regularID, getRegularFontPath());
+	slug.addFont(boldID, getBoldFontPath());
+
+	const std::string key = "Fonts/ofxSlug/fonts";
+	if(!ofxJsonSettings::exists(key)) return;
+	const auto config = ofxJsonSettings::getJson(key);
+	if(!config.is_object()){
+		ofLogError("ofxAppFonts") << '"' << key << "\" must be a JSON object.";
+		return;
+	}
+
+	for(auto entry = config.begin(); entry != config.end(); ++entry){
+		try{
+			const bool isFontObject = entry->is_object();
+			const auto file = isFontObject ? entry->at("fontFile").get<std::string>() : entry->get<std::string>();
+			auto glyphs = isFontObject ? entry->value("glyphs", std::string{}) : std::string{};
+			if(entry->contains("glyphRanges") && !appendSlugGlyphRanges(entry->at("glyphRanges"), glyphs)){
+				ofLogError("ofxAppFonts") << "Invalid glyphRanges for ofxSlug font '" << entry.key() << "'.";
+				continue;
+			}
+			if(!slug.addFont(entry.key(), file, glyphs)){
+				ofLogError("ofxAppFonts") << "Could not load ofxSlug font '" << entry.key() << "' from '" << file << "'.";
+			}
+		}catch(const ofJson::exception & e){
+			ofLogError("ofxAppFonts") << "Invalid ofxSlug font '" << entry.key() << "': " << e.what();
+		}
+	}
+}
+
+void ofxAppFonts::reloadSlugStyles(){
+	if(slug.getFontIDs().empty()) return;
+
+	const std::string key = "Fonts/ofxSlug/styles";
+	const auto config = ofxJsonSettings::exists(key) ? ofxJsonSettings::getJson(key) : ofJson::object();
+	if(!config.is_object()){
+		ofLogError("ofxAppFonts") << '"' << key << "\" must be a JSON object.";
+		return;
+	}
+
+	for(const auto & id : slugSettingsStyleIDs) slug.removeStyle(id);
+	slugSettingsStyleIDs.clear();
+
+	for(auto entry = config.begin(); entry != config.end(); ++entry){
+		try{
+			ofxSlug::Style style(entry->at("fontID").get<std::string>(), entry->at("fontSize").get<float>());
+			style.lineHeightMult = entry->value("lineHeightMult", style.lineHeightMult);
+			style.spacing = entry->value("spacing", style.spacing);
+			if(entry->contains("color")){
+				const auto color = entry->at("color").get<std::string>();
+				if((color.size() != 3 && color.size() != 7 && color.size() != 9) ||
+				   color.front() != '#' || color.find_first_not_of("0123456789abcdefABCDEF", 1) != std::string::npos){
+					ofLogError("ofxAppFonts") << "Invalid hex color for ofxSlug style '" << entry.key() << "'.";
+					continue;
+				}
+				style.color = ofxFontStash2::Parser::colorFromHex(color);
+			}
+			if(!std::isfinite(style.fontSize) || style.fontSize <= 0 ||
+			   !std::isfinite(style.lineHeightMult) || style.lineHeightMult <= 0 || !std::isfinite(style.spacing)){
+				ofLogError("ofxAppFonts") << "Invalid size, line height or spacing for ofxSlug style '" << entry.key() << "'.";
+				continue;
+			}
+			if(slug.addStyle(entry.key(), style)) slugSettingsStyleIDs.push_back(entry.key());
+		}catch(const ofJson::exception & e){
+			ofLogError("ofxAppFonts") << "Invalid ofxSlug style '" << entry.key() << "': " << e.what();
+		}
+	}
+}
+#endif
 
 ofxFontStash* ofxAppFonts::getFont(const std::string& name){
 

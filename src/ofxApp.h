@@ -187,6 +187,7 @@ protected:
 	void printOpenGlInfo();
 	void setupRemoteUI();
 	void setupLogging();
+	void setupLogFonts();
 	void setupErrorReporting();
 	void setupTuio();
 	void setupApp();
@@ -203,6 +204,9 @@ protected:
 	void printSettingsFile(); //print JSON settings file to stdout (and logs)
 	void drawStats();
 	int statsFontSize = 15;
+#ifdef USE_OFX_SLUG
+	bool useSlugForScreenLog = false;
+#endif
 	void drawAnimatable();
 	void drawMaintenanceScreen();
 	void drawErrorScreen();

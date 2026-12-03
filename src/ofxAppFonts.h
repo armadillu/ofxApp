@@ -9,6 +9,9 @@
 #include "ofMain.h"
 #include "ofxFontStash.h"
 #include "ofxFontStash2.h"
+#ifdef USE_OFX_SLUG
+#include "ofxSlug.h"
+#endif
 
 class ofxAppFonts{
 
@@ -35,6 +38,11 @@ public:
 	ofxFontStash2::Fonts & getFontStash2(){return fonts2;}
 	const ofxFontStash2::Style& getFontStyle(const std::string & styleID);
 
+#ifdef USE_OFX_SLUG
+	ofxSlug& getSlug(){return slug;}
+	void reloadSlugStyles();
+#endif
+
 protected:
 
 	void loadFontStashFonts();
@@ -54,5 +62,11 @@ protected:
 	map<std::string, ofxFontStash2::Style> fs2Styles;
 
 	NVGalign getAlignmentFromString(const std::string & str);
+
+#ifdef USE_OFX_SLUG
+	void loadSlugFonts();
+	ofxSlug slug;
+	std::vector<std::string> slugSettingsStyleIDs;
+#endif
 
 };

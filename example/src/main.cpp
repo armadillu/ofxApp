@@ -21,7 +21,11 @@ int main(){
 		#endif
 
 		#ifdef NANOVG_GL3_IMPLEMENTATION
+		#ifdef USE_OFX_SLUG
+		settings.setGLVersion(3, 3);
+		#else
 		settings.setGLVersion(3, 2);  // Programmable pipeline >> you need to define GL_VERSION_3 in you pre-processor macros!
+		#endif
 		#endif
 	#endif
 
