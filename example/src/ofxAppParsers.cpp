@@ -10,6 +10,8 @@
 #include "CH_Object.h"
 #include "CWRU_Object.h"
 
+#include <exception>
+
 ofxAppParsers::ofxAppParsers(){
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -47,7 +49,7 @@ ofxAppParsers::ofxAppParsers(){
 			description = jsonRef["description"];
 			imgURL = jsonRef["image"]["uri"];
 			imgSha1 = jsonRef["image"]["chksum"];
-		}catch(exception exc){
+		}catch(const std::exception & exc){
 			inOutData.printMutex->lock();
 			ofLogError("ofApp") << exc.what() << " WHILE PARSING OBJ " << inOutData.objectID;
 			inOutData.printMutex->unlock();
@@ -173,7 +175,7 @@ ofxAppParsers::ofxAppParsers(){
 					o->images.push_back(img);
 				}
 			}
-		}catch(exception exc){
+		}catch(const std::exception & exc){
 			inOutData.printMutex->lock();
 			ofLogError("ofApp") << exc.what() << " WHILE PARSING OBJ " << inOutData.objectID;
 			inOutData.printMutex->unlock();
