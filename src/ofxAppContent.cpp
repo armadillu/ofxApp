@@ -133,6 +133,8 @@ void ofxAppContent::setJsonDownloadURL(const std::string& newJsonURL, bool itsOf
 void ofxAppContent::fetchContent(){
 	if(isReadyToFetchContent()){
 		parsedObjects.clear(); //FIXME: here we are potentially leaking!
+		numIgnoredObjects = numParserExclusions = stageRejections = 0;
+		objectsWithBadAssets.clear();
 		runStageTimings.clear();
 		runStartedAt = std::chrono::steady_clock::now();
 		setState(ContentState::DOWNLOADING_JSON);
@@ -149,10 +151,10 @@ void ofxAppContent::stopAllDownloads(){
 
 void ofxAppContent::update(float dt){
 
-	timeInState += ofGetLastFrameTime();
 	jsonParser.update();
 	dlc.update();
 	assetChecker.update();
+	const auto timeInState = std::chrono::duration<float>(std::chrono::steady_clock::now() - stateStartedAt).count();
 
 	switch(state){
 
@@ -186,7 +188,7 @@ void ofxAppContent::update(float dt){
 			}break;
 
 		case ContentState::FILTER_OBJECTS_WITH_BAD_ASSETS:
-			if(timeInState > (numIgnoredObjects > 0 ? assetErrorsScreenReportTimeSeconds : 0.0)){ //show this on screen for a sec if we are dropping objects
+			if(stageRejections == 0 || timeInState >= assetErrorsScreenReportTimeSeconds){
 				setState(ContentState::SETUP_TEXTURED_OBJECTS);
 			}
 			break;
@@ -205,7 +207,7 @@ void ofxAppContent::update(float dt){
 			}break;
 
 		case ContentState::FILTER_REJECTED_TEXTURED_OBJECTS:{
-			if(timeInState > (numIgnoredObjects > 0 ? assetErrorsScreenReportTimeSeconds : 0.0)){ //show this on screen for a sec if we are dropping objects
+			if(stageRejections == 0 || timeInState >= assetErrorsScreenReportTimeSeconds){
 				setState(ContentState::JSON_CONTENT_READY);
 			}
 		}
@@ -256,9 +258,10 @@ void ofxAppContent::catalogAssets(){
 	const auto workerCount = contentCfg.parallelAssetCataloging ? std::min(numObjects, static_cast<size_t>(numThreads)) : 1;
 	ofLogNotice("ofxAppContent-" + ID) << "Cataloging assets for " << numObjects << " objects with up to " << workerCount << " workers.";
 
+	const auto resolvedRoot = ofToDataPath(assetsLocationPath, false);
 	std::atomic<size_t> nextObject{0};
 	auto catalogObjects = [&]{
-		ofxApp::CatalogAssetsData data{nullptr, &contentCfg.userData, assetsLocationPath, assetDownloadPolicy, assetUsagePolicy};
+		ofxApp::CatalogAssetsData data{nullptr, &contentCfg.userData, assetsLocationPath, assetDownloadPolicy, assetUsagePolicy, resolvedRoot};
 		for(auto index = nextObject.fetch_add(1, std::memory_order_relaxed); index < numObjects;
 			index = nextObject.fetch_add(1, std::memory_order_relaxed)){
 			data.object = parsedObjects[index];
@@ -426,7 +429,6 @@ void ofxAppContent::setState(ContentState s){
 	}
 	state = s;
 	stateStartedAt = now;
-	timeInState = 0;
 
 	switch (s) {
 
@@ -481,157 +483,71 @@ void ofxAppContent::setState(ContentState s){
 			dlc.startDownloading();
 			break;
 
-		case ContentState::FILTER_OBJECTS_WITH_BAD_ASSETS:{
-
-			int numObjectB4Filter = parsedObjects.size();
-
-			if(!shouldSkipObjectTests){
-				objectsWithBadAssets.clear();
-
-				vector<int> badObjects;
-				vector<std::string> badObjectsIds;
-
-				for(int i = 0; i < parsedObjects.size(); i++){
-
-					//do some asset integrity tests...
-					bool allAssetsOK = parsedObjects[i]->areAllAssetsOK();
-					bool needsAllAssetsToBeOk = objectUsagePolicy.allObjectAssetsAreOK;
-					int numImgAssets = parsedObjects[i]->getAssetDescriptorsForType(ofxAssets::IMAGE).size();
-					int numVideoAssets = parsedObjects[i]->getAssetDescriptorsForType(ofxAssets::VIDEO).size();
-					int numAudioAssets = parsedObjects[i]->getAssetDescriptorsForType(ofxAssets::AUDIO).size();
-
-					bool rejectObject = false;
-					std::string rejectionReason;
-
-					//apply all policy rules to decide if object is rejected or not
-					if(needsAllAssetsToBeOk){
-						if(!allAssetsOK){
-							rejectObject = true;
-							auto brokenAssets = parsedObjects[i]->getBrokenAssets();
-							if(rejectionReason.size()) rejectionReason += " | ";
-							rejectionReason += ofToString(brokenAssets.size()) + " Broken Asset(s)";
-						}
-					}
-
-					if(numImgAssets < objectUsagePolicy.minNumberOfImageAssets){
-						rejectObject = true;
-						if(rejectionReason.size()) rejectionReason += " | ";
-						rejectionReason += "Not Enough Images";
-						ofLogError("ofxAppContent-" + ID) << "Rejecting Object '" << parsedObjects[i]->getObjectUUID()
-							<< "' because doesnt have the min # of images! (" << numImgAssets << "/"
-							<< objectUsagePolicy.minNumberOfImageAssets << ")" ;
-					}
-
-					if(numVideoAssets < objectUsagePolicy.minNumberOfVideoAssets){
-						rejectObject = true;
-						if(rejectionReason.size()) rejectionReason += " | ";
-						rejectionReason += "Not Enough Videos";
-						ofLogError("ofxAppContent-" + ID) << "Rejecting Object '" << parsedObjects[i]->getObjectUUID()
-						<< "' because doesnt have the min # of Videos! (" << numVideoAssets << "/"
-						<< objectUsagePolicy.minNumberOfVideoAssets << ")" ;
-					}
-
-					if(numAudioAssets < objectUsagePolicy.minNumberOfAudioAssets){
-						rejectObject = true;
-						if(rejectionReason.size()) rejectionReason += " | ";
-						rejectionReason += "Not Enough AudioFiles";
-						ofLogError("ofxAppContent-" + ID) << "Rejecting Object '" << parsedObjects[i]->getObjectUUID()
-						<< "' because doesnt have the min # of Audio Files! (" << numAudioAssets << "/"
-						<< objectUsagePolicy.minNumberOfAudioAssets << ")" ;
-					}
-
-					if (rejectObject){
-						badObjects.push_back(i);
-						badObjectsIds.push_back(parsedObjects[i]->getObjectUUID());
-						objectsWithBadAssets += "Object '" + badObjectsIds.back() + "' : " + rejectionReason + "\n";
-					}
-				}
-
-				for(int i = badObjects.size() - 1; i >= 0; i--){
-					ofLogError("ofxAppContent-" + ID) << "Dropping object \"" << parsedObjects[i]->getObjectUUID() << "\"";
-					delete parsedObjects[badObjects[i]];
-					parsedObjects.erase(parsedObjects.begin() + badObjects[i]);
-				}
-
-				numIgnoredObjects += badObjects.size();
-				objectsWithBadAssets = "\nRemoved " + ofToString(badObjects.size()) + " \"" + ID + "\" objects:\n\n" + objectsWithBadAssets + "\n\n" ;
-
-			}else{
-				ofLogWarning("ofxAppContent-" + ID) << "skipping Object Drop Policy Tests!! \"" << ID << "\"";
-			}
-			}break;
-			
-			
-		case ContentState::SETUP_TEXTURED_OBJECTS:{
+		case ContentState::SETUP_TEXTURED_OBJECTS:
 			numSetupTexuredObjects = 0;
-			}break;
+			break;
 
-
+		case ContentState::FILTER_OBJECTS_WITH_BAD_ASSETS:
 		case ContentState::FILTER_REJECTED_TEXTURED_OBJECTS:{
-			int numObjectB4Filter = parsedObjects.size();
+			const bool checkingAssets = s == ContentState::FILTER_OBJECTS_WITH_BAD_ASSETS;
+			stageRejections = 0;
+			objectsWithBadAssets.clear();
+			if(checkingAssets && shouldSkipObjectTests){
+				ofLogWarning("ofxAppContent-" + ID) << "Skipping object policy tests";
+				break;
+			}
 
-			vector<int> badObjects;
-			vector<std::string> badObjectsIds;
-			string log;
-
-			for(int i = 0; i < numObjectB4Filter; i++){
-
-				bool userRejectedObject = !parsedObjects[i]->isValid;
-
-				if (userRejectedObject){
-					badObjects.push_back(i);
-					badObjectsIds.push_back(parsedObjects[i]->getObjectUUID());
-					log += "Object '" + badObjectsIds.back() + "' : Rejected at Setup Textured Object stage - probably cant load img\n";
+			const auto& policy = objectUsagePolicy;
+			auto reject = [&](ContentObject* object){
+				std::string reason;
+				auto addReason = [&](const std::string& message){
+					if(!reason.empty()) reason += " | ";
+					reason += message;
+				};
+				if(checkingAssets){
+					const auto counts = object->getUsageCounts();
+					if(policy.allObjectAssetsAreOK && counts.broken){
+						addReason(ofToString(counts.broken) + " broken asset(s)");
+					}
+					auto checkMinimum = [&](int count, int minimum, const char* type){
+						if(count < minimum){
+							addReason("Usable " + std::string(type) + " " + ofToString(count) + "/" + ofToString(minimum));
+						}
+					};
+					checkMinimum(counts.images, policy.minNumberOfImageAssets, "images");
+					checkMinimum(counts.videos, policy.minNumberOfVideoAssets, "videos");
+					checkMinimum(counts.audio, policy.minNumberOfAudioAssets, "audio files");
+				}else if(!object->isValid){
+					addReason("Rejected during texture setup");
 				}
-			}
-
-			for(int i = badObjects.size() - 1; i >= 0; i--){
-				ofLogError("ofxAppContent-" + ID) << "Dropping object at setup Textured Object Stage \"" << parsedObjects[i]->getObjectUUID() << "\"";
-				delete parsedObjects[badObjects[i]];
-				parsedObjects.erase(parsedObjects.begin() + badObjects[i]);
-			}
-
-			numIgnoredObjects += badObjects.size();
-
-			objectsWithBadAssets += "Setup Textured Object Statge\n\nRemoved " + ofToString(badObjects.size()) + " \"" + ID + "\" objects:\n\n" + log;
-
-			if(numIgnoredObjects > 0){
+				if(reason.empty()) return false;
+				objectsWithBadAssets += "Object '" + object->getObjectUUID() + "' : " + reason + "\n";
+				++stageRejections;
+				delete object;
+				return true;
+			};
+			parsedObjects.erase(std::remove_if(parsedObjects.begin(), parsedObjects.end(), reject), parsedObjects.end());
+			numIgnoredObjects += stageRejections;
+			if(stageRejections){
+				objectsWithBadAssets = "Removed " + ofToString(stageRejections) + " " + ID + " objects during " +
+					(checkingAssets ? "asset validation" : "texture setup") + ":\n" + objectsWithBadAssets;
 				ofLogWarning("ofxAppContent-" + ID) << objectsWithBadAssets;
-				ofLogWarning("ofxAppContent-" + ID) << "Removed a total of " << numIgnoredObjects << " objects for content type \"" << ID << "\" due to various rasons. Check 'logs/assetStatus.log' for more info.";
-				auto a = ofxApp::get().analytics();
-				if(a && a->isEnabled()){
-					a->sendException("ofxApp - Content '" + ID + "' - rejected " + ofToString(numIgnoredObjects) + " objects.", false);
+			}
+			if(!checkingAssets && numIgnoredObjects){
+				const auto total = parsedObjects.size() + numIgnoredObjects;
+				const int rejected = numIgnoredObjects - numParserExclusions;
+				ofLogNotice("ofxAppContent-" + ID) << "Ignored " << numIgnoredObjects << "/" << total
+					<< " (" << ofToString(100.0 * numIgnoredObjects / total, 2) << "%). Parser exclusions: "
+					<< numParserExclusions << ", asset or texture rejections: " << rejected;
+				auto analytics = ofxApp::get().analytics();
+				if(rejected && analytics && analytics->isEnabled()){
+					analytics->sendException("ofxApp - Content '" + ID + "' - rejected " + ofToString(rejected) + " objects.", false);
 				}
 			}
-			float pct;
-			if(numObjectB4Filter > 0){
-				pct = 100.0f * numIgnoredObjects / float(numObjectB4Filter);
-			}else{
-				pct = 0.0f;
-			}
-			if(pct > 0.0f){
-				ofLogWarning("ofxAppContent-" + ID) << "Ignored " << ofToString(pct,2) << "% of the objects defined in the \"" << ID << "\" JSON.";
-			}
-
 		}break;
 
 		case ContentState::JSON_CONTENT_READY:{
-			//keep the json as a good one
-			ofFile jsonFile;
-			jsonFile.open(jsonParser.getJsonLocalPath());
-			std::string jsonPath = jsonParser.getJsonLocalPath();
-			std::string dir = ofFilePath::getEnclosingDirectory(jsonPath);
-			ofFilePath::createEnclosingDirectory(dir + "knownGood");
-			std::string oldJsonPath = dir + "/knownGood/" + ID + ".json";
-
-			//calc sha1 for the last konwn json, and the fresh one
-			newJsonChecksum = ofxChecksum::calcSha1(jsonParser.getJsonLocalPath());
-			if(ofFile::doesFileExist(oldJsonPath)){
-				oldJsonChecksum = ofxChecksum::calcSha1(oldJsonPath);
-			}
-
-			//replace the old json with the fresh one
-			jsonFile.moveTo(oldJsonPath, false, true);
+			saveKnownGoodJson();
 			const auto finishedAt = std::chrono::steady_clock::now();
 			recordStageTiming("SAVE_KNOWN_GOOD_JSON", finishedAt);
 			totalDuration = std::chrono::duration<float>(finishedAt - runStartedAt).count();
@@ -643,6 +559,61 @@ void ofxAppContent::setState(ContentState s){
 	std::string info = "\"" + ID + "\" > " + getNameForState(state);
 	if (shouldSkipSha1Tests) info += " - SKIPPING CHECKSUM TESTS!";
 	ofNotifyEvent(eventStateChanged, info);
+}
+
+
+void ofxAppContent::saveKnownGoodJson(){
+	namespace fs = of::filesystem;
+	const fs::path fresh = jsonParser.getJsonLocalPath();
+	const fs::path previous = getLastKnownGoodJsonPath();
+	const fs::path cache = previous.string() + ".sha1";
+	std::error_code error;
+	newJsonChecksum = ofxChecksum::calcSha1(fresh.string());
+	oldJsonChecksum.clear();
+	if(newJsonChecksum.empty()) return;
+
+	// Only reuse a digest for the exact size and write time we recorded.
+	auto timestamp = [](fs::file_time_type time){
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count();
+	};
+	bool cacheHit = false;
+	if(fs::exists(previous, error)){
+		const auto size = fs::file_size(previous, error);
+		if(!error){
+			const auto time = fs::last_write_time(previous, error);
+			uintmax_t cachedSize;
+			int64_t cachedTime;
+			std::string digest;
+			std::ifstream in(cache);
+			if(!error && in >> cachedSize >> cachedTime >> digest && cachedSize == size &&
+			   cachedTime == timestamp(time) && digest.size() == 40 &&
+			   digest.find_first_not_of("0123456789abcdef") == std::string::npos){
+				oldJsonChecksum = digest;
+				cacheHit = true;
+			}
+		}
+		if(oldJsonChecksum.empty()) oldJsonChecksum = ofxChecksum::calcSha1(previous.string());
+	}
+
+	if(newJsonChecksum == oldJsonChecksum){
+		if(!fs::equivalent(fresh, previous, error) && !error) fs::remove(fresh, error);
+	}else{
+		fs::create_directories(previous.parent_path(), error);
+		if(!error) fs::rename(fresh, previous, error);
+	}
+	if(error){
+		ofLogWarning("ofxAppContent-" + ID) << "Cannot finalize known-good JSON " << previous << ": " << error.message();
+		return;
+	}
+	if(cacheHit && newJsonChecksum == oldJsonChecksum) return;
+	const auto size = fs::file_size(previous, error);
+	if(error) return;
+	const auto time = fs::last_write_time(previous, error);
+	if(error) return;
+	std::ofstream out(cache);
+	out << size << ' ' << timestamp(time) << ' ' << newJsonChecksum << '\n';
+	out.close();
+	if(!out) ofLogWarning("ofxAppContent-" + ID) << "Cannot cache JSON checksum at " << cache;
 }
 
 
@@ -750,7 +721,8 @@ void ofxAppContent::onJsonParseFailed(){
 
 void ofxAppContent::onJsonContentReady(vector<ParsedObject*> &parsedObjects_){
 	ofLogNotice("ofxAppContent-" + ID) << "JSON Content Ready! " << parsedObjects_.size() << " Objects received.";
-	numIgnoredObjects += jsonParser.getNumEntriesInJson() - parsedObjects_.size();
+	numParserExclusions = jsonParser.getNumEntriesInJson() - static_cast<int>(parsedObjects_.size());
+	numIgnoredObjects = numParserExclusions;
 	parsedObjects.reserve(parsedObjects_.size());
 	for(auto o : parsedObjects_){
 		//ContentObject * co = static_cast<ContentObject*>(o);

@@ -784,7 +784,7 @@ void App::loadModulesSettings(){
 	assetUsagePolicy.fileExistsAndProvidedChecksumMissmatch = getBool("Content/AssetUsagePolicy/fileExistsAndProvidedChecksumMissmatch");
 	assetUsagePolicy.fileExistsAndProvidedChecksumMatch = getBool("Content/AssetUsagePolicy/fileExistsAndProvidedChecksumMatch");
 
-	objectUsagePolicy.allObjectAssetsAreOK = getInt("Content/ObjectUsagePolicy/allAssetsAreOK");
+	objectUsagePolicy.allObjectAssetsAreOK = getBool("Content/ObjectUsagePolicy/allAssetsAreOK");
 	objectUsagePolicy.minNumberOfImageAssets = getInt("Content/ObjectUsagePolicy/minNumberImgAssets");
 	objectUsagePolicy.minNumberOfVideoAssets = getInt("Content/ObjectUsagePolicy/minNumberVideoAssets");
 	objectUsagePolicy.minNumberOfAudioAssets = getInt("Content/ObjectUsagePolicy/minNumberAudioAssets");

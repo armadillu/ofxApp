@@ -135,10 +135,10 @@ protected:
 	bool removeExpiredAssets();
 	bool isExpiredAssetCleanupDue();
 	void recordExpiredAssetCleanup();
+	void saveKnownGoodJson();
 	of::filesystem::path expiredAssetCleanupMarkerPath() const;
 
 	ContentState state = ContentState::IDLE;
-	float timeInState = 0;
 	int totalAssetsToDownload = 0;
 
 	ofxMtJsonParser jsonParser;
@@ -165,6 +165,8 @@ protected:
 	bool shouldSkipObjectTests;
 	std::string assetsLocationPath;
 	std::string ID;
+	int numParserExclusions = 0;
+	int stageRejections = 0;
 	int numIgnoredObjects = 0; //total # of obj that are in json but are not used for one reason or another
 	std::atomic<size_t> numCatalogedObjects{0};
 	std::string assetCatalogError;

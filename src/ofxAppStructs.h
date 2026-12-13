@@ -57,6 +57,7 @@ namespace ofxApp{
 		std::string assetsLocation;
 		ofxAssets::DownloadPolicy assetDownloadPolicy;
 		ofxAssets::UsagePolicy assetUsagePolicy;
+		std::string resolvedAssetsLocation; // for AssetHolder::setupResolved
 	};
 
 	//user created lambdas to do custom actions at the crucial points

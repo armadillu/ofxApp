@@ -588,11 +588,19 @@ The `std::function` signature provides you with a CatalogAssetsData & structure,
 ```c++
 struct CatalogAssetsData{ //data sent to the user for him/her to report object assets
   ContentObject * object;
-  string assetsLocation;      
+  ofJson * userData;
+  string assetsLocation;
   ofxAssets::DownloadPolicy assetDownloadPolicy;
   ofxAssets::UsagePolicy assetUsagePolicy;
-  ofxJSONElement * userData;
+  string resolvedAssetsLocation;
 };
+```
+
+For large catalogs, `data.resolvedAssetsLocation` contains the source directory resolved once with `ofToDataPath(..., false)`. Use it with `setupResolved` to avoid resolving paths for every object. The existing `setup` method still accepts paths relative to the data folder.
+
+```cpp
+data.object->AssetHolder::setupResolved(data.resolvedAssetsLocation + "/" + data.object->getObjectUUID(),
+                                       data.assetUsagePolicy, data.assetDownloadPolicy);
 ```
 
 The structure provides you with the object in question (`ContentObject * object`), a string giving you the location in which the assets for this ContentSource should be stored (defined in the config file `ofxAppSettings.json`), some policy objects, and the previously seen userData object.
@@ -740,14 +748,16 @@ if(info.valid){
 
 #### 2.2.5.5 Content Use Policies
 
-TODO!
+After downloads, `AssetHolder::getUsageCounts()` counts usable images, videos and audio files and reports the total number of broken assets. Each minimum in `ObjectUsagePolicy` applies to assets accepted by the object's `AssetUsagePolicy`. Setting `allAssetsAreOK` to false allows other assets to fail as long as all minimums are met. The original descriptor order and indices stay intact.
+
+The asset and texture filters each display the configured `assetErrorsScreenReportTimeSeconds` delay only when that filter rejects objects. Parser exclusions count toward the overall ignored percentage and are logged separately.
 
 ---
 
 
 #### 2.2.6 Content Fail and Recovery
 
-What happens if _ofxApp_ starts but the API endpoint is down? What happens if the JSON is malformed and can't be parsed? .... TODO!
+The known-good JSON has a companion `.json.sha1` file containing its size, modification time and SHA-1 digest. If this file is missing, malformed or stale, ofxApp hashes the previous JSON again. An unchanged download leaves the known-good JSON in place.
 
 ---
 
