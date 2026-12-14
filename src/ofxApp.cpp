@@ -441,6 +441,30 @@ void App::setupTextureLoader(){
 		}
 	}
 	q->setMaximumRequestsPerFrame( maxReq );
+
+	// Read optional values afresh so removing a key on reload restores the default.
+	const auto loaderSettings = settings().getJson("TextureLoader");
+	auto nonNegativeInt = [&](const char * key){
+		auto it = loaderSettings.find(key);
+		if(it == loaderSettings.end()) return 0;
+		if(!it->is_number_integer() || *it < 0 || *it > std::numeric_limits<int>::max()){
+			ofLogWarning("ofxApp") << "Expected a nonnegative integer for TextureLoader/" << key << ", using 0";
+			return 0;
+		}
+		return it->get<int>();
+	};
+	const int previewSize = nonNegativeInt("firstDrawableMipSize");
+	const int cacheMiB = nonNegativeInt("mipmapCacheMaxMiB");
+	std::string cacheDirectory;
+	auto directory = loaderSettings.find("mipmapCacheDirectory");
+	if(directory != loaderSettings.end() && directory->is_string()) cacheDirectory = directory->get<std::string>();
+	if(cacheMiB > 0 && cacheDirectory.empty()){
+		ofLogWarning("ofxApp") << "Set TextureLoader/mipmapCacheDirectory to enable the mipmap cache";
+	}
+	q->setFirstDrawableMipSize(previewSize);
+	q->setMipmapCache(cacheDirectory, static_cast<uint64_t>(cacheMiB) * 1024 * 1024);
+	ofLogNotice("ofxApp") << "First drawable mip target " << (previewSize ? ofToString(previewSize) + " px" : "default")
+		<< ", disk cache " << (cacheMiB && !cacheDirectory.empty() ? ofToString(cacheMiB) + " MiB in " + cacheDirectory : "off");
 	TexturedObjectConfig::one().setDefaultTextureUnloadDelay(defaultUnloadDelay);
 }
 

@@ -96,7 +96,7 @@ ofxAppParsers::ofxAppParsers(){
 
 		//the assets are owned by my extended object "AssetHolder"
 		cwruO->TexturedObject::setup(numImgAssets, TEXTURE_ORIGINAL); //we only use one tex size, so lets choose ORIGINAL
-		cwruO->TexturedObject::setResizeQuality(CV_INTER_AREA); //define resize quality (in case we use mipmaps)
+		cwruO->TexturedObject::setResizeQuality(ofxProgressiveTextureLoad::RESIZE_AREA); //define resize quality (in case we use mipmaps)
 
 		//this example show how to tackle certain problems; would not usually be necessary
 		//but we need to check the pixel size of each image for TextureLoader to be able to work;
@@ -232,6 +232,6 @@ ofxAppParsers::ofxAppParsers(){
 
 		//assets are owned by my extended object "AssetHolder"
 		to->TexturedObject::setup(numAssets, TEXTURE_ORIGINAL); //we only use one tex size, so lets choose original
-		to->TexturedObject::setResizeQuality(CV_INTER_AREA); //define resize quality (in case we use mipmaps)
+		to->TexturedObject::setResizeQuality(ofxProgressiveTextureLoad::RESIZE_AREA); //define resize quality (in case we use mipmaps)
 	};
 }
